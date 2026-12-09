@@ -205,6 +205,10 @@
     .pendingRecord .smallBtn{margin-top:6px}
     .employeeScan{width:100%;min-height:112px;font-size:30px;margin:12px 0 8px;letter-spacing:.4px}
     .employeePendingBtn{width:100%;min-height:62px;font-size:18px;margin-top:18px}
+    .btn.secondary.employeePendingBtn{background:#e5e7eb;color:#111827;border:1px solid #aeb5bf;box-shadow:0 2px 0 #c5cad1}
+    .btn.secondary.employeePendingBtn:hover:not(:disabled){background:#dce0e5}
+    .btn.secondary.employeePendingBtn:active:not(:disabled){background:#cbd1d9;box-shadow:none;transform:translateY(1px)}
+    .btn.secondary.employeePendingBtn:focus-visible{outline:3px solid #64748b;outline-offset:3px}
     .colorPill{min-height:44px;border:2px solid #a1a1aa;position:relative;gap:6px}
     .colorPill.active{border-color:#111;outline:2px solid #64748b;outline-offset:2px;box-shadow:inset 0 0 0 2px #fff}
     .colorPill.active::after{content:' ✓';font-weight:900}
@@ -243,7 +247,7 @@
         <button id="btnLogout" class="btn">Logout</button>
       </div>
 
-      <div class="version">JPD v4.1 · Production &amp; Packing</div>
+      <div class="version">JPD v4.2 · Production &amp; Packing</div>
       <div id="roleLabel" class="hint"></div>
       <nav id="mainNav" class="nav hidden" aria-label="Website pages">
         <button id="navScan" class="btn secondary" data-page="scan">Scan AWB</button>
