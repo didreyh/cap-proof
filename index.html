@@ -220,6 +220,12 @@
     #ordersPreview{padding:0;border:none;background:transparent}
     @media(max-width:600px){.visualRow{gap:9px}.visualLabel{font-size:18px}.visualQty{font-size:24px}}
     .version{font-size:11px;color:var(--muted);margin-top:5px}
+    .proofFileInput{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap}
+    .proofPicker{display:flex;align-items:center;justify-content:center;width:100%;min-height:64px;font-size:20px;text-align:center;margin:10px 0 6px}
+    .proofFileInput:focus-visible + .proofPicker{outline:3px solid #64748b;outline-offset:3px}
+    .proofFileInput:disabled + .proofPicker{opacity:.55;cursor:not-allowed;pointer-events:none}
+    #proofFileName{overflow-wrap:anywhere}
+    .recordSavedText{margin:16px 0 0;padding-top:12px;border-top:1px solid var(--border);font-size:13px;color:var(--muted);line-height:1.5}
   </style>
 </head>
 <body>
@@ -237,7 +243,7 @@
         <button id="btnLogout" class="btn">Logout</button>
       </div>
 
-      <div class="version">JPD v4 · Production &amp; Packing</div>
+      <div class="version">JPD v4.1 · Production &amp; Packing</div>
       <div id="roleLabel" class="hint"></div>
       <nav id="mainNav" class="nav hidden" aria-label="Website pages">
         <button id="navScan" class="btn secondary" data-page="scan">Scan AWB</button>
@@ -295,13 +301,8 @@
   <!-- ORDERS FIRST -->
   <div class="hint" id="ordersPreview"></div>
 
-  <div id="ownerMessage" class="hidden"><b style="margin-top:12px; display:block;">Ready-to-copy message</b>
-  <div class="hint" style="margin:8px 0 10px">Click the button para auto-copy (no drag).</div>
-
-  <textarea id="messageBox" readonly></textarea>
-
-  <div class="row" style="margin-top:10px">
-    <button id="btnCopyMsg" class="btn">Copy Message</button>
+  <div id="ownerMessage" class="hidden">
+  <div class="row" style="margin-top:14px">
     <button id="btnNewEntry" class="btn secondary hidden">Edit Order</button>
     <button id="btnDeleteOrder" class="btn secondary hidden">Delete Order</button>
   </div></div>
@@ -312,13 +313,15 @@
             <div id="proofStatus" class="hint" role="status"></div>
             <img id="proofImage" class="hidden" alt="Saved packing proof" style="width:100%;max-height:650px;object-fit:contain;margin:12px 0;border-radius:12px">
             <div id="proofControls" class="hidden">
-              <label for="proofFile">Take or choose picture</label>
-              <input type="file" id="proofFile" accept="image/*" capture="environment">
+              <input type="file" id="proofFile" class="proofFileInput" accept="image/*" capture="environment" aria-describedby="proofFileName">
+              <label for="proofFile" class="btn proofPicker">📷 Choose File</label>
+              <div id="proofFileName" class="hint" aria-live="polite">No picture selected.</div>
               <div class="hint">Automatically compressed to JPEG (maximum 1 MB).</div>
               <button id="btnUploadProof" class="btn" style="margin-top:12px">Save Packing Proof</button>
             </div>
             <button id="btnDeleteProof" class="btn secondary hidden" style="margin-top:12px">Delete Picture</button>
             <button id="btnReloadProof" class="smallBtn" style="margin-top:12px">Refresh Picture</button>
+            <p id="recordSavedText" class="recordSavedText"></p>
           </div>
         </div>
       </div>
@@ -404,6 +407,8 @@
     const el = id => document.getElementById(id);
     const proofStatus = el("proofStatus"), proofImage = el("proofImage"), proofFile = el("proofFile");
     const proofControls = el("proofControls"), btnUploadProof = el("btnUploadProof");
+    const proofFileName = el("proofFileName");
+    proofFile.addEventListener("change", () => { proofFileName.textContent = proofFile.files[0]?.name || "No picture selected."; });
     const btnDeleteProof = el("btnDeleteProof"), btnDeleteOrder = el("btnDeleteOrder"), btnReloadProof = el("btnReloadProof");
     let imageUrl = null, busy = false;
     const proofRef = awb => ref(storage, `packingProofs/${OWNER}/${awb}/proof.jpg`);
@@ -414,7 +419,7 @@
     function clearProof(){
       if(imageUrl) URL.revokeObjectURL(imageUrl);
       imageUrl = null; proofImage.removeAttribute("src"); hide(proofImage);
-      hide(proofControls); hide(btnDeleteProof); proofFile.value = "";
+      hide(proofControls); hide(btnDeleteProof); proofFile.value = ""; proofFileName.textContent = "No picture selected.";
       proofStatus.textContent = "Checking packing proof…";
     }
     async function loadProof(awb){
@@ -506,8 +511,7 @@
     const btnCancelCreate = document.getElementById("btnCancelCreate");
 
     const recordMeta = document.getElementById("recordMeta");
-    const messageBox = document.getElementById("messageBox");
-    const btnCopyMsg = document.getElementById("btnCopyMsg");
+    const recordSavedText = document.getElementById("recordSavedText");
     const btnNewEntry = document.getElementById("btnNewEntry");
     const ordersPreview = document.getElementById("ordersPreview");
 
@@ -978,7 +982,7 @@
       }
     });
 
-    // ---------- Render record + copy ----------
+    // ---------- Render record ----------
     async function renderRecord(awb, rec){
       let dt = "";
       try{
@@ -987,29 +991,10 @@
         dt = createdAt ? formatDateTime(createdAt) : (updatedAt ? formatDateTime(updatedAt) : "");
       }catch{}
 
-      const ordersText = summarizeOrders(rec?.orders || []);
-      recordMeta.textContent = `AWB: ${awb} • ${dt ? ("Saved: " + dt + " • ") : ""}By: ${rec?.createdByEmail || "-"}`;
-
-      const nowText = dt || formatDateTime(new Date());
-      const msg =
-`📦 AWB: ${awb}
-🕒 Record saved: ${nowText}`;
-      messageBox.value = msg;
-
+      recordMeta.textContent = `AWB: ${awb} • By: ${rec?.createdByEmail || "-"}`;
+      recordSavedText.textContent = "🕒 Record saved: " + (dt || "Date unavailable");
       renderVisual(ordersPreview,rec?.orders||[]);
     }
-
-    btnCopyMsg.addEventListener("click", async () => {
-      try{
-        await navigator.clipboard.writeText(messageBox.value);
-        setStatus("✅ Message copied!", "ok");
-      }catch{
-        messageBox.focus();
-        messageBox.select();
-        document.execCommand("copy");
-        setStatus("✅ Message copied (fallback)!", "ok");
-      }
-    });
 
     // ---------- Scanner ----------
     btnScan.addEventListener("click", async () => {
