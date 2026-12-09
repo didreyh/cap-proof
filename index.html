@@ -174,6 +174,7 @@
     }
     .foot{margin-top:14px; color:var(--muted); font-size:12px; text-align:center}
     .hidden{display:none!important}
+    @media(max-width:600px){body{padding:10px}.card{padding:16px}.title h1{font-size:24px}.top{align-items:center}.btn{min-width:85px}#ordersPreview{font-size:18px}}
 
     /* Scanner modal */
     .modalBack{
@@ -216,10 +217,10 @@
         <div class="sectionTitle">AWB</div>
         <div class="row">
           <div style="flex:1; min-width:240px">
-            <input id="awbInput" type="text" placeholder="Type / paste AWB then press Enter" />
+            <input id="awbInput" disabled type="text" placeholder="Type / paste AWB then press Enter" />
           </div>
-          <button id="btnContinue" class="btn">Continue</button>
-          <button id="btnScan" class="btn secondary">📷 Scan</button>
+          <button id="btnContinue" class="btn" disabled>Continue</button>
+          <button id="btnScan" class="btn secondary" disabled>📷 Scan</button>
         </div>
       </div>
 
@@ -256,18 +257,30 @@
   <!-- ORDERS FIRST -->
   <div class="hint" id="ordersPreview"></div>
 
-  <b style="margin-top:12px; display:block;">Ready-to-copy message</b>
+  <div id="ownerMessage" class="hidden"><b style="margin-top:12px; display:block;">Ready-to-copy message</b>
   <div class="hint" style="margin:8px 0 10px">Click the button para auto-copy (no drag).</div>
 
   <textarea id="messageBox" readonly></textarea>
 
   <div class="row" style="margin-top:10px">
     <button id="btnCopyMsg" class="btn">Copy Message</button>
-    <button id="btnNewEntry" class="btn secondary">Create new entry anyway</button>
-  </div>
+    <button id="btnNewEntry" class="btn secondary hidden">Edit Order</button>
+    <button id="btnDeleteOrder" class="btn secondary hidden">Delete Order</button>
+  </div></div>
 
-</div>
-            <div class="hint" id="ordersPreview"></div>
+          </div>
+          <div class="copyBox" style="margin-top:12px">
+            <div class="sectionTitle">Packing Proof</div>
+            <div id="proofStatus" class="hint" role="status"></div>
+            <img id="proofImage" class="hidden" alt="Saved packing proof" style="width:100%;max-height:650px;object-fit:contain;margin:12px 0;border-radius:12px">
+            <div id="proofControls" class="hidden">
+              <label for="proofFile">Take or choose picture</label>
+              <input type="file" id="proofFile" accept="image/*" capture="environment">
+              <div class="hint">Automatically compressed to JPEG (maximum 1 MB).</div>
+              <button id="btnUploadProof" class="btn" style="margin-top:12px">Save Packing Proof</button>
+            </div>
+            <button id="btnDeleteProof" class="btn secondary hidden" style="margin-top:12px">Delete Picture</button>
+            <button id="btnReloadProof" class="smallBtn" style="margin-top:12px">Refresh Picture</button>
           </div>
         </div>
       </div>
@@ -275,7 +288,7 @@
       <hr>
 
       <!-- DAILY SUMMARY -->
-      <div id="dailySection">
+      <div id="dailySection" class="hidden">
         <div class="sectionTitle">📊 Daily Summary</div>
         <div class="hint">Today totals (Kinder/Elem + Colors)</div>
 
@@ -308,15 +321,106 @@
     import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
     import {
       getFirestore, doc, getDoc, setDoc, serverTimestamp,
-      collection, getDocs, query, where
+      collection, getDocs, query, where, deleteDoc
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
+    import { getStorage, ref, uploadBytes, getBlob, getMetadata, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-storage.js";
     // ZXing barcode scanner
     import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm";
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
     const db = getFirestore(app);
+    const storage = getStorage(app);
+    const OWNER = "PRd2T5ItybcYV2rVBulsjpyvvBt1";
+    const EMPLOYEE = "DhH4xv5AmgedvWnhI6mV0EbOQxj2";
+    const isOwner = () => currentUser?.uid === OWNER;
+    const isAllowed = () => isOwner() || currentUser?.uid === EMPLOYEE;
+    const el = id => document.getElementById(id);
+    const proofStatus = el("proofStatus"), proofImage = el("proofImage"), proofFile = el("proofFile");
+    const proofControls = el("proofControls"), btnUploadProof = el("btnUploadProof");
+    const btnDeleteProof = el("btnDeleteProof"), btnDeleteOrder = el("btnDeleteOrder"), btnReloadProof = el("btnReloadProof");
+    let imageUrl = null, busy = false;
+    const proofRef = awb => ref(storage, `packingProofs/${OWNER}/${awb}/proof.jpg`);
+    function setBusy(value){
+      busy = value;
+      for (const id of ["awbInput","btnContinue","btnScan","btnSave","btnNewEntry","btnDeleteOrder","btnUploadProof","btnDeleteProof","btnReloadProof","proofFile","btnLogout","btnCancelCreate","btnAddOrder","btnRemoveOrder"]) el(id).disabled = value || (!isAllowed() && id!=="btnLogout");
+    }
+    function clearProof(){
+      if(imageUrl) URL.revokeObjectURL(imageUrl);
+      imageUrl = null; proofImage.removeAttribute("src"); hide(proofImage);
+      hide(proofControls); hide(btnDeleteProof); proofFile.value = "";
+      proofStatus.textContent = "Checking packing proof…";
+    }
+    async function loadProof(awb){
+      clearProof();
+      let meta;
+      try { meta = await getMetadata(proofRef(awb)); }
+      catch(e){
+        if(e.code === "storage/object-not-found"){
+          proofStatus.textContent = "No picture saved yet."; show(proofControls);
+        } else { proofStatus.textContent = "Unable to check picture: " + (e.code || e.message); }
+        return;
+      }
+      proofStatus.textContent = "Picture saved • " + Math.round(meta.size / 1024) + " KB";
+      if(isOwner()){ show(proofControls); show(btnDeleteProof); }
+      try {
+        const blob = await getBlob(proofRef(awb), 1024*1024);
+        imageUrl = URL.createObjectURL(blob); proofImage.src = imageUrl; show(proofImage);
+      } catch(e) {
+        proofStatus.textContent += " • Preview unavailable. Refresh or check Storage CORS settings.";
+        console.error(e);
+      }
+    }
+    async function compressPicture(file){
+      if(!file || !file.type.startsWith("image/")) throw new Error("Choose a valid picture.");
+      const url = URL.createObjectURL(file);
+      try {
+        const img = new Image(); img.src = url; await img.decode();
+        let scale = Math.min(1, 1600 / Math.max(img.naturalWidth,img.naturalHeight));
+        const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d");
+        let blob;
+        for(let attempt=0;attempt<8;attempt++){
+          canvas.width=Math.max(1,Math.round(img.naturalWidth*scale)); canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+          ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+          blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Cannot compress picture.")),"image/jpeg",0.82));
+          if(blob.size<=500*1024) return blob;
+          scale*=0.82;
+        }
+        if(blob && blob.size<=1024*1024) return blob;
+        throw new Error("Picture exceeds 1 MB after compression.");
+      } finally { URL.revokeObjectURL(url); }
+    }
+    btnUploadProof.addEventListener("click",async()=>{
+      if(busy || !isAllowed() || !currentRecord || !proofFile.files[0]){ if(!busy) proofStatus.textContent="Choose a picture first."; return; }
+      const awb=currentAWB, file=proofFile.files[0]; setBusy(true);
+      try {
+        proofStatus.textContent="Compressing and uploading…";
+        const blob=await compressPicture(file);
+        await uploadBytes(proofRef(awb),blob,{contentType:"image/jpeg"});
+        await loadProof(awb);
+        setStatus("✅ Packing proof saved.","ok");
+      }catch(e){ proofStatus.textContent="Upload failed: "+(e.code||e.message); }finally{setBusy(false);}
+    });
+    btnReloadProof.addEventListener("click",async()=>{
+      if(busy || !isAllowed() || !currentRecord) return;
+      setBusy(true);try{await loadProof(currentAWB);}finally{setBusy(false);}
+    });
+    btnDeleteProof.addEventListener("click",async()=>{
+      if(busy || !isOwner() || !currentRecord || !confirm("Delete the saved picture for "+currentAWB+"?")) return;
+      setBusy(true);try{await deleteObject(proofRef(currentAWB));await loadProof(currentAWB);}
+      catch(e){proofStatus.textContent="Delete failed: "+(e.code||e.message);}finally{setBusy(false);}
+    });
+    btnDeleteOrder.addEventListener("click",async()=>{
+      if(busy || !isOwner() || !currentRecord || !confirm("Delete AWB "+currentAWB+" and its picture?")) return;
+      setBusy(true);try{
+        await deleteDoc(doc(db,"packingLogs",currentAWB));
+        hide(viewSection); currentRecord=null;
+        try {await deleteObject(proofRef(currentAWB));}catch(e){if(e.code!=="storage/object-not-found") throw e;}
+        clearProof();awbInput.value="";currentAWB="";setStatus("✅ Order deleted.","ok");
+      }catch(e){setStatus("Delete incomplete: "+(e.code||e.message)+". Check Storage for remaining picture.","bad");}
+      finally{setBusy(false);}
+    });
 
     // UI
     const statusEl = document.getElementById("status");
@@ -562,8 +666,10 @@
         return;
       }
       currentUser = user;
-      setStatus(`✅ Logged in as: ${user.email}`, "ok");
-      ensureAtLeastOneOrder();
+      if(!isAllowed()) { setStatus("Access denied. Contact owner.", "bad"); setBusy(false); return; }
+      setStatus(`✅ ${isOwner()?"OWNER":"EMPLOYEE"} • ${user.email}`, "ok");
+      if(isOwner()) {show(el("dailySection"));show(el("ownerMessage"));show(btnNewEntry);show(btnDeleteOrder);ensureAtLeastOneOrder();}
+      setBusy(false);
     });
 
     btnLogout.addEventListener("click", async () => {
@@ -573,39 +679,26 @@
 
     // ---------- Core flow ----------
     async function findOrCreateFlow(awb){
-      currentAWB = cleanAWB(awb);
-      if (!currentAWB){
-        setStatus("⚠️ Please enter an AWB.", "warn");
-        return;
-      }
-
-      hide(viewSection);
-      hide(createSection);
-      setStatus("Checking record...", "ok");
-
-      const docRef = doc(db, "packingLogs", currentAWB);
-      const snap = await getDoc(docRef);
-
-      if (snap.exists()){
-        currentRecord = snap.data();
-        await renderRecord(currentAWB, currentRecord);
-
-        setStatus("✅ Existing record found.", "ok");
-        hide(createSection);
-        show(viewSection);
-      } else {
-        currentRecord = null;
-        setStatus("No record found → creating new entry.", "ok");
-        resetCreateForm();
-        show(createSection);
-        hide(viewSection);
-      }
+      if(busy || !isAllowed()) return;
+      const clean=cleanAWB(awb);
+      if(!clean || clean.includes("/") || clean === "." || clean === ".." || clean.length>200){setStatus("⚠️ Enter a valid AWB.","warn");return;}
+      currentAWB=clean;awbInput.value=clean;currentRecord=null;
+      hide(viewSection);hide(createSection);clearProof();setBusy(true);
+      setStatus("Checking record...","ok");
+      try{
+        const snap=await getDoc(doc(db,"packingLogs",clean));
+        if(snap.exists()){
+          currentRecord=snap.data();await renderRecord(clean,currentRecord);show(viewSection);
+          setStatus("✅ Existing record found.","ok");await loadProof(clean);
+        }else if(isOwner()){
+          resetCreateForm();show(createSection);setStatus("No record found → creating new entry.","ok");
+        }else{setStatus("No saved order for this AWB. Ask the owner to create it first.","warn");}
+      }catch(e){setStatus("Lookup failed: "+(e.code||e.message),"bad");}
+      finally{setBusy(false);}
     }
+    function resetCreateForm(){ordersWrap.replaceChildren();ensureAtLeastOneOrder();}
 
-    function resetCreateForm(){
-      // Keep orders as-is (so mabilis)
-    }
-
+    awbInput.addEventListener("input",()=>{ if(!busy && cleanAWB(awbInput.value)!==currentAWB){hide(viewSection);hide(createSection);clearProof();currentRecord=null;} });
     btnContinue.addEventListener("click", () => findOrCreateFlow(awbInput.value));
     awbInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter"){
@@ -615,9 +708,16 @@
     });
 
     btnNewEntry.addEventListener("click", () => {
-      setStatus("⚠️ Creating new entry anyway (will overwrite same AWB).", "warn");
-      show(createSection);
-      hide(viewSection);
+      if(busy || !isOwner() || !currentRecord) return;
+      ordersWrap.replaceChildren();
+      (currentRecord.orders || []).forEach((o,i)=>{
+        const box=createOrderBox(i);ordersWrap.appendChild(box);
+        for(const [key,value] of [["level",o.levels?.[0]],["color",o.color],["tassel",o.tasselCustomized?o.tasselColor:""]]){
+          for(const input of box.querySelectorAll(`input[name="${key}_${i}"]`)) if(input.value===value){input.checked=true;input.parentElement.classList.add("active");}
+        }
+        box.querySelector('[data-role="qty"]').value=o.qty||"";
+      });ensureAtLeastOneOrder();
+      setStatus("Editing saved order. Review existing picture if details change.","warn");show(createSection);hide(viewSection);
     });
 
     btnCancelCreate.addEventListener("click", () => {
@@ -638,8 +738,10 @@
 
     // ---------- Save (Firestore) ----------
     btnSave.addEventListener("click", async () => {
+      if(busy || !isOwner()) return;
       try{
-        const awb = cleanAWB(awbInput.value || currentAWB);
+        const awb = currentAWB;
+        if(cleanAWB(awbInput.value)!==awb){setStatus("AWB changed. Press Continue before saving.","warn");return;}
         if (!awb){
           setStatus("⚠️ AWB required.", "warn");
           return;
@@ -669,7 +771,7 @@
           }
         }
 
-        btnSave.disabled = true;
+        setBusy(true);
         btnSave.textContent = "Saving...";
 
         const docRef = doc(db, "packingLogs", awb);
@@ -696,12 +798,13 @@
 
         hide(createSection);
         show(viewSection);
+        await loadProof(awb);
 
       }catch(err){
         console.error(err);
         setStatus("❌ Save error:\n" + (err?.message || err), "bad");
       }finally{
-        btnSave.disabled = false;
+        setBusy(false);
         btnSave.textContent = "Save Packing Log";
       }
     });
@@ -721,11 +824,11 @@
       const nowText = dt || formatDateTime(new Date());
       const msg =
 `📦 AWB: ${awb}
-🕒 Packed: ${nowText}`;
+🕒 Record saved: ${nowText}`;
       messageBox.value = msg;
 
-      ordersPreview.innerHTML =
-        `<span class="hdr">ORDERS:</span>` + (ordersText || "—");
+      const heading=document.createElement("span");heading.className="hdr";heading.textContent="ORDERS:";
+      ordersPreview.replaceChildren(heading,document.createTextNode(ordersText||"—"));
     }
 
     btnCopyMsg.addEventListener("click", async () => {
@@ -742,6 +845,7 @@
 
     // ---------- Scanner ----------
     btnScan.addEventListener("click", async () => {
+      if(busy || !isAllowed()) return;
       try{
         scanBack.style.display = "flex";
         setStatus("Scanning…", "ok");
@@ -751,6 +855,7 @@
           scanVideo,
           (res, err, controls) => {
             if (controls && !scanStopper) scanStopper = controls;
+            if(scanBack.style.display!=="flex"){controls?.stop();return;}
             if (res?.getText){
               const code = cleanAWB(res.getText());
               if (code){
@@ -788,6 +893,7 @@
     }
 
     btnDaily.addEventListener("click", async () => {
+      if(!isOwner()) return;
       try {
         btnDaily.disabled = true;
         btnDaily.textContent = "Loading...";
