@@ -191,6 +191,19 @@
     .modalTop b{font-size:18px}
     video{width:100%; border-radius:16px; background:#000}
     .modalHint{color:var(--muted); font-size:13px; margin-top:8px}
+    .nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 18px}
+    .nav .btn{flex:1;min-width:120px}
+    .nav .active{background:#111;color:#fff;border-color:#111}
+    .metric{background:#f9fafb;border:1px solid var(--border);border-radius:14px;padding:12px;flex:1;min-width:110px}
+    .metric strong{display:block;font-size:24px}
+    .tableWrap{overflow-x:auto;margin:12px 0 20px}
+    table{border-collapse:collapse;width:100%;font-size:14px}
+    th,td{text-align:left;padding:10px;border-bottom:1px solid var(--border);vertical-align:top}
+    th{background:#f9fafb}td:last-child,th:last-child{text-align:right}
+    .pendingRecord{border:1px solid var(--border);border-radius:14px;padding:12px;margin:8px 0}
+    .pendingRecord p{white-space:pre-line;margin:8px 0}
+    .pendingRecord .smallBtn{margin-top:6px}
+    .version{font-size:11px;color:var(--muted);margin-top:5px}
   </style>
 </head>
 <body>
@@ -208,13 +221,21 @@
         <button id="btnLogout" class="btn">Logout</button>
       </div>
 
+      <div class="version">JPD v3 · Production &amp; Packing</div>
+      <div id="roleLabel" class="hint"></div>
+      <nav id="mainNav" class="nav hidden" aria-label="Website pages">
+        <button id="navScan" class="btn secondary" data-page="scan">Scan AWB</button>
+        <button id="navEntry" class="btn secondary hidden" data-page="entry">New Entry</button>
+        <button id="navPending" class="btn secondary hidden" data-page="pending">Pending Orders</button>
+        <button id="navDaily" class="btn secondary hidden" data-page="daily">Daily Summary</button>
+      </nav>
       <div id="status" class="status ok">Checking login...</div>
 
       <hr>
 
       <!-- AWB INPUT -->
-      <div>
-        <div class="sectionTitle">AWB</div>
+      <div id="awbSection" class="hidden">
+        <div id="awbTitle" class="sectionTitle">Scan AWB</div>
         <div class="row">
           <div style="flex:1; min-width:240px">
             <input id="awbInput" disabled type="text" placeholder="Type / paste AWB then press Enter" />
@@ -287,6 +308,21 @@
 
       <hr>
 
+      <section id="pendingSection" class="hidden">
+        <div class="sectionTitle">Pending Orders — Production List</div>
+        <div class="hint">Saved AWBs without a packing proof. Unfinished orders from earlier days stay on this list.</div>
+        <div class="row" style="margin:12px 0">
+          <label for="pendingFilter" style="margin:0">Show</label>
+          <select id="pendingFilter" style="padding:10px;border:1px solid #ddd;border-radius:10px">
+            <option value="all">All pending (including earlier days)</option>
+            <option value="today">Entered today</option>
+            <option value="earlier">Earlier / undated</option>
+          </select>
+          <button id="btnPendingRefresh" class="btn secondary">Refresh</button>
+        </div>
+        <div id="pendingStatus" class="status" role="status">Loading...</div>
+        <div id="pendingOutput"></div>
+      </section>
       <!-- DAILY SUMMARY -->
       <div id="dailySection" class="hidden">
         <div class="sectionTitle">📊 Daily Summary</div>
@@ -321,10 +357,10 @@
     import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
     import {
       getFirestore, doc, getDoc, setDoc, serverTimestamp,
-      collection, getDocs, query, where, deleteDoc
+      collection, getDocs, getDocsFromServer, query, where, deleteDoc
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
-    import { getStorage, ref, uploadBytes, getBlob, getMetadata, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-storage.js";
+    import { getStorage, ref, uploadBytes, getBlob, getMetadata, deleteObject, listAll } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-storage.js";
     // ZXing barcode scanner
     import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm";
 
@@ -344,7 +380,7 @@
     const proofRef = awb => ref(storage, `packingProofs/${OWNER}/${awb}/proof.jpg`);
     function setBusy(value){
       busy = value;
-      for (const id of ["awbInput","btnContinue","btnScan","btnSave","btnNewEntry","btnDeleteOrder","btnUploadProof","btnDeleteProof","btnReloadProof","proofFile","btnLogout","btnCancelCreate","btnAddOrder","btnRemoveOrder"]) el(id).disabled = value || (!isAllowed() && id!=="btnLogout");
+      for (const id of ["awbInput","btnContinue","btnScan","btnSave","btnNewEntry","btnDeleteOrder","btnUploadProof","btnDeleteProof","btnReloadProof","proofFile","btnLogout","btnCancelCreate","btnAddOrder","btnRemoveOrder","navScan","navEntry","navPending","navDaily","btnPendingRefresh","pendingFilter","btnDaily"]) el(id).disabled = value || (!isAllowed() && id!=="btnLogout");
     }
     function clearProof(){
       if(imageUrl) URL.revokeObjectURL(imageUrl);
@@ -459,6 +495,71 @@
     let currentUser = null;
     let currentAWB = "";
     let currentRecord = null;
+    let currentPage = "scan", pendingRows = [];
+    let pendingLoaded = false;
+    const ownerPages = ["entry","pending","daily"];
+    const phDay = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"});
+    function dayPH(d){return phDay.formatToParts(d).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]).reduce((a,[k,v])=>(a[k]=v,a),{});}
+    function dateKeyPH(d){const p=dayPH(d);return `${p.year}-${p.month}-${p.day}`;}
+    function setPage(page,{push=true,keepAWB=false}={}){
+      if(busy || !isAllowed()) return;
+      if(!["scan",...ownerPages].includes(page) || (!isOwner() && ownerPages.includes(page))) page="scan";
+      currentPage=page; currentRecord=null; currentAWB="";
+      if(!keepAWB) awbInput.value="";
+      hide(createSection); hide(viewSection); hide(el("awbSection")); hide(el("pendingSection")); hide(el("dailySection"));
+      clearProof();clearSaveError();
+      document.querySelectorAll("[data-page]").forEach(b=>{b.classList.toggle("active",b.dataset.page===page);if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
+      if(push && location.hash!=="#"+page) history.pushState(null,"","#"+page);
+      else if(location.hash!=="#"+page) history.replaceState(null,"","#"+page);
+      if(page==="scan" || page==="entry"){
+        show(el("awbSection"));el("awbTitle").textContent=page==="entry"?"New AWB Entry":"Scan AWB";
+        setStatus(page==="entry"?"Enter a new AWB to save an order.":"Scan or type an AWB to find a saved record.","ok");
+      }else if(page==="pending"){
+        show(el("pendingSection"));setStatus("Production list • Unpacked orders","ok");loadPending();
+      }else{
+        show(el("dailySection"));setStatus("Daily and 7-day order totals","ok");btnDaily.click();
+      }
+    }
+    document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
+    addEventListener("popstate",()=>{if(!busy && isAllowed())setPage(location.hash.slice(1)||"scan",{push:false});else history.replaceState(null,"","#"+currentPage);});
+    function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n;}
+    function renderPending(){
+      const output=el("pendingOutput");output.replaceChildren();if(!pendingLoaded)return;
+      const today=dateKeyPH(new Date()),filter=el("pendingFilter").value;
+      const isToday=r=>r.day===today;
+      const rows=pendingRows.filter(r=>filter==="all" || (filter==="today"?isToday(r):!isToday(r)));
+      const groups=new Map();let pcs=0;
+      for(const r of rows)for(const o of r.orders){
+        const qty=Number(o.qty)||0; if(qty<=0)continue;pcs+=qty;
+        const level=o.levels?.[0]||"Unspecified",color=o.color||"Unspecified",tassel=o.tasselColor||color;
+        const key=JSON.stringify([level,color,tassel]);const g=groups.get(key)||{level,color,tassel,qty:0};g.qty+=qty;groups.set(key,g);
+      }
+      const metrics=node("div",undefined,"row");for(const [label,value] of [["Pending AWBs",rows.length],["Total pcs to prepare",pcs],["Entered today",rows.filter(isToday).length],["Earlier / undated",rows.filter(r=>!isToday(r)).length]]){
+        const m=node("div",undefined,"metric");m.append(node("span",label,"hint"),node("strong",String(value)));metrics.append(m);
+      }output.append(metrics);
+      if(!rows.length){output.append(node("div","NO PENDING ORDERS","status ok"));return;}
+      output.append(node("h3","Production totals — by size, cap & tassel color"));
+      const wrap=node("div",undefined,"tableWrap"),table=node("table"),head=node("thead"),tr=node("tr");
+      for(const label of ["Size / Level","Cap color","Tassel color","Pcs"])tr.append(node("th",label));head.append(tr);table.append(head);
+      const tbody=node("tbody");for(const g of [...groups.values()].sort((a,b)=>a.level.localeCompare(b.level)||a.color.localeCompare(b.color)||a.tassel.localeCompare(b.tassel))){const row=node("tr");for(const value of [g.level,g.color,g.tassel,String(g.qty)])row.append(node("td",value));tbody.append(row);}table.append(tbody);wrap.append(table);output.append(wrap);
+      output.append(node("h3","Pending AWB list"));
+      for(const r of rows){const box=node("div",undefined,"pendingRecord");box.append(node("b",r.awb),node("div",r.day===today?"Today · "+r.day:r.day||"Date unavailable","hint"),node("p",summarizeOrders(r.orders)));const b=node("button","Open AWB","smallBtn");b.addEventListener("click",()=>{if(busy)return;setPage("scan");awbInput.value=r.awb;findOrCreateFlow(r.awb);});box.append(b);output.append(box);}
+    }
+    async function loadPending(){
+      if(!isOwner()||busy||currentPage!=="pending")return;
+      setBusy(true);pendingLoaded=false;pendingRows=[];el("pendingOutput").replaceChildren();
+      const msg=el("pendingStatus");msg.className="status";msg.textContent="Checking saved orders and packing proof files…";
+      try{
+        const [logs,files]=await Promise.all([getDocsFromServer(collection(db,"packingLogs")),listAll(ref(storage,`packingProofs/${OWNER}`))]);
+        // Storage rules permit only proof.jpg inside each AWB prefix. Direct legacy files do not count.
+        const proofAWBs=new Set(files.prefixes.map(p=>p.name));
+        pendingRows=logs.docs.filter(d=>!proofAWBs.has(d.id)).map(d=>{const data=d.data();const date=data.createdAt?.toDate?.()||data.updatedAt?.toDate?.();return {awb:d.id,day:date?dateKeyPH(date):"",orders:Array.isArray(data.orders)?data.orders:[]};}).sort((a,b)=>a.day.localeCompare(b.day)||a.awb.localeCompare(b.awb));
+        pendingLoaded=true;msg.className="status ok";msg.textContent=`${pendingRows.length} pending AWB(s) • Updated ${new Date().toLocaleTimeString("en-PH",{timeZone:"Asia/Manila"})} PH time`;renderPending();
+      }catch(e){console.error(e);msg.className="status bad";msg.textContent="Could not verify pending orders: "+(e.code||e.message)+". Refresh to try again.";}
+      finally{setBusy(false);}
+    }
+    el("btnPendingRefresh").addEventListener("click",loadPending);
+    el("pendingFilter").addEventListener("change",renderPending);
 
     // ---------- helpers ----------
     function setStatus(msg, type="ok"){
@@ -666,10 +767,12 @@
         return;
       }
       currentUser = user;
-      if(!isAllowed()) { setStatus("Access denied. Contact owner.", "bad"); setBusy(false); return; }
+      if(!isAllowed()) { hide(el("mainNav")); hide(el("awbSection")); hide(createSection); hide(viewSection); hide(el("pendingSection")); hide(el("dailySection")); el("roleLabel").textContent=""; setStatus("Access denied. Contact owner.", "bad"); setBusy(false); return; }
       setStatus(`✅ ${isOwner()?"OWNER":"EMPLOYEE"} • ${user.email}`, "ok");
-      if(isOwner()) {show(el("dailySection"));show(el("ownerMessage"));show(btnNewEntry);show(btnDeleteOrder);ensureAtLeastOneOrder();}
-      setBusy(false);
+      el("roleLabel").textContent=(isOwner()?"OWNER":"EMPLOYEE")+" • "+(user.email||"");
+      show(el("mainNav"));
+      for(const id of ["navEntry","navPending","navDaily","ownerMessage","btnNewEntry","btnDeleteOrder"]) (isOwner()?show:hide)(el(id));
+      setBusy(false);setPage(location.hash.slice(1)||"scan",{push:false});
     });
 
     btnLogout.addEventListener("click", async () => {
@@ -690,9 +793,9 @@
         if(snap.exists()){
           currentRecord=snap.data();await renderRecord(clean,currentRecord);show(viewSection);
           setStatus("✅ Existing record found.","ok");await loadProof(clean);
-        }else if(isOwner()){
-          resetCreateForm();show(createSection);setStatus("No record found → creating new entry.","ok");
-        }else{setStatus("No saved order for this AWB. Ask the owner to create it first.","warn");}
+        }else if(isOwner() && currentPage==="entry"){
+          resetCreateForm();show(createSection);setStatus("New AWB — enter order details.","ok");
+        }else{setStatus("NO SAVED RECORDS","warn");}
       }catch(e){setStatus("Lookup failed: "+(e.code||e.message),"bad");}
       finally{setBusy(false);}
     }
@@ -802,7 +905,7 @@
 
       }catch(err){
         console.error(err);
-        setStatus("❌ Save error:\n" + (err?.message || err), "bad");
+        setStatus("❌ Save error:\n" + (err?.message || err) + (err?.code==="permission-denied"?"\nCheck that this is the OWNER account and the published Firestore rules match its UID.":""), "bad");
       }finally{
         setBusy(false);
         btnSave.textContent = "Save Packing Log";
@@ -850,8 +953,8 @@
         scanBack.style.display = "flex";
         setStatus("Scanning…", "ok");
 
-        await reader.decodeFromVideoDevice(
-          undefined,
+        await reader.decodeFromConstraints(
+          {audio:false,video:{facingMode:{ideal:"environment"}}},
           scanVideo,
           (res, err, controls) => {
             if (controls && !scanStopper) scanStopper = controls;
@@ -893,7 +996,8 @@
     }
 
     btnDaily.addEventListener("click", async () => {
-      if(!isOwner()) return;
+      if(!isOwner() || busy || currentPage!=="daily") return;
+      setBusy(true);
       try {
         btnDaily.disabled = true;
         btnDaily.textContent = "Loading...";
@@ -1028,7 +1132,7 @@ ${elemLines.join("\n")}`,
         console.error(err);
         showDaily("❌ Daily summary error:\n" + (err?.message || err), "bad");
       } finally {
-        btnDaily.disabled = false;
+        setBusy(false);
         btnDaily.textContent = "Load Today Summary";
       }
     });
