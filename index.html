@@ -203,6 +203,22 @@
     .pendingRecord{border:1px solid var(--border);border-radius:14px;padding:12px;margin:8px 0}
     .pendingRecord p{white-space:pre-line;margin:8px 0}
     .pendingRecord .smallBtn{margin-top:6px}
+    .employeeScan{width:100%;min-height:112px;font-size:30px;margin:12px 0 8px;letter-spacing:.4px}
+    .employeePendingBtn{width:100%;min-height:62px;font-size:18px;margin-top:18px}
+    .colorPill{min-height:44px;border:2px solid #a1a1aa;position:relative;gap:6px}
+    .colorPill.active{border-color:#111;outline:2px solid #64748b;outline-offset:2px;box-shadow:inset 0 0 0 2px #fff}
+    .colorPill.active::after{content:' ✓';font-weight:900}
+    .orderVisual{background:#1c1c1c;color:#fff;border-radius:16px;padding:16px;white-space:normal;text-align:left}
+    .orderVisual .visualGroup{font-size:16px;letter-spacing:.5px;display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #444;margin:8px 0}
+    .visualRow{display:grid;grid-template-columns:minmax(40px,auto) 26px minmax(0,1fr);gap:12px;align-items:center;padding:12px 0}
+    .visualQty{font-size:26px;font-weight:900;font-variant-numeric:tabular-nums}
+    .visualDot{display:inline-block;width:24px;height:24px;border:1px solid #999;border-radius:50%;flex-shrink:0}
+    .visualLabel{font-size:19px;line-height:1.2;font-weight:800;overflow-wrap:anywhere}
+    .visualSub{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:500;color:#c8c8c8;margin-top:6px}
+    .visualSub .visualDot{width:13px;height:13px}
+    .visualTotal{border-top:1px solid #555;margin-top:12px;padding-top:12px;display:flex;justify-content:space-between;font-weight:900;font-size:18px}
+    #ordersPreview{padding:0;border:none;background:transparent}
+    @media(max-width:600px){.visualRow{gap:9px}.visualLabel{font-size:18px}.visualQty{font-size:24px}}
     .version{font-size:11px;color:var(--muted);margin-top:5px}
   </style>
 </head>
@@ -221,7 +237,7 @@
         <button id="btnLogout" class="btn">Logout</button>
       </div>
 
-      <div class="version">JPD v3 · Production &amp; Packing</div>
+      <div class="version">JPD v4 · Production &amp; Packing</div>
       <div id="roleLabel" class="hint"></div>
       <nav id="mainNav" class="nav hidden" aria-label="Website pages">
         <button id="navScan" class="btn secondary" data-page="scan">Scan AWB</button>
@@ -229,6 +245,7 @@
         <button id="navPending" class="btn secondary hidden" data-page="pending">Pending Orders</button>
         <button id="navDaily" class="btn secondary hidden" data-page="daily">Daily Summary</button>
       </nav>
+      <button id="employeeScanHero" class="btn employeeScan hidden">SCAN AWB</button>
       <div id="status" class="status ok">Checking login...</div>
 
       <hr>
@@ -335,6 +352,15 @@
         <div id="dailyOutput" class="status" style="margin-top:12px; display:none"></div>
       </div>
 
+      <section id="employeePendingSection" class="hidden">
+        <button id="employeeBack" class="btn secondary" style="margin-bottom:12px">← Back to Scan</button>
+        <div class="sectionTitle">Pending Orders (No Pictures)</div>
+        <div class="hint">Total caps to prepare • All unfinished orders</div>
+        <div id="employeePendingStatus" class="status" role="status"></div>
+        <div id="employeePendingOutput"></div>
+        <button id="employeeRefresh" class="btn secondary" style="width:100%;margin-top:12px">Refresh Summary</button>
+      </section>
+      <button id="employeePendingBtn" class="btn secondary employeePendingBtn hidden">Pending Orders (No Pictures)</button>
       <div class="foot">Private system — login required • Stored in Firebase (Auth + Firestore)</div>
     </div>
   </div>
@@ -361,6 +387,7 @@
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
     import { getStorage, ref, uploadBytes, getBlob, getMetadata, deleteObject, listAll } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-storage.js";
+    import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-functions.js";
     // ZXing barcode scanner
     import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm";
 
@@ -368,10 +395,12 @@
     const auth = getAuth(app);
     const db = getFirestore(app);
     const storage = getStorage(app);
+    const fetchEmployeeSummary = httpsCallable(getFunctions(app,"asia-southeast1"),"pendingSummary",{timeout:120000});
     const OWNER = "PRd2T5ItybcYV2rVBulsjpyvvBt1";
     const EMPLOYEE = "DhH4xv5AmgedvWnhI6mV0EbOQxj2";
     const isOwner = () => currentUser?.uid === OWNER;
-    const isAllowed = () => isOwner() || currentUser?.uid === EMPLOYEE;
+    const isEmployee = () => currentUser?.uid === EMPLOYEE;
+    const isAllowed = () => isOwner() || isEmployee();
     const el = id => document.getElementById(id);
     const proofStatus = el("proofStatus"), proofImage = el("proofImage"), proofFile = el("proofFile");
     const proofControls = el("proofControls"), btnUploadProof = el("btnUploadProof");
@@ -380,7 +409,7 @@
     const proofRef = awb => ref(storage, `packingProofs/${OWNER}/${awb}/proof.jpg`);
     function setBusy(value){
       busy = value;
-      for (const id of ["awbInput","btnContinue","btnScan","btnSave","btnNewEntry","btnDeleteOrder","btnUploadProof","btnDeleteProof","btnReloadProof","proofFile","btnLogout","btnCancelCreate","btnAddOrder","btnRemoveOrder","navScan","navEntry","navPending","navDaily","btnPendingRefresh","pendingFilter","btnDaily"]) el(id).disabled = value || (!isAllowed() && id!=="btnLogout");
+      for (const id of ["awbInput","btnContinue","btnScan","btnSave","btnNewEntry","btnDeleteOrder","btnUploadProof","btnDeleteProof","btnReloadProof","proofFile","btnLogout","btnCancelCreate","btnAddOrder","btnRemoveOrder","navScan","navEntry","navPending","navDaily","btnPendingRefresh","pendingFilter","btnDaily","employeeScanHero","employeePendingBtn","employeeBack","employeeRefresh"]) el(id).disabled = value || (!isAllowed() && id!=="btnLogout");
     }
     function clearProof(){
       if(imageUrl) URL.revokeObjectURL(imageUrl);
@@ -503,10 +532,11 @@
     function dateKeyPH(d){const p=dayPH(d);return `${p.year}-${p.month}-${p.day}`;}
     function setPage(page,{push=true,keepAWB=false}={}){
       if(busy || !isAllowed()) return;
-      if(!["scan",...ownerPages].includes(page) || (!isOwner() && ownerPages.includes(page))) page="scan";
+      if(isOwner() ? !["scan",...ownerPages].includes(page) : !["scan","employee-pending"].includes(page)) page="scan";
       currentPage=page; currentRecord=null; currentAWB="";
       if(!keepAWB) awbInput.value="";
       hide(createSection); hide(viewSection); hide(el("awbSection")); hide(el("pendingSection")); hide(el("dailySection"));
+      hide(el("employeePendingSection"));hide(el("employeePendingBtn"));hide(el("employeeScanHero"));
       clearProof();clearSaveError();
       document.querySelectorAll("[data-page]").forEach(b=>{b.classList.toggle("active",b.dataset.page===page);if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
       if(push && location.hash!=="#"+page) history.pushState(null,"","#"+page);
@@ -514,6 +544,9 @@
       if(page==="scan" || page==="entry"){
         show(el("awbSection"));el("awbTitle").textContent=page==="entry"?"New AWB Entry":"Scan AWB";
         setStatus(page==="entry"?"Enter a new AWB to save an order.":"Scan or type an AWB to find a saved record.","ok");
+        if(isEmployee()){show(el("employeeScanHero"));show(el("employeePendingBtn"));}
+      }else if(page==="employee-pending"){
+        show(el("employeePendingSection"));setStatus("Production summary • No AWB numbers","ok");loadEmployeePending();
       }else if(page==="pending"){
         show(el("pendingSection"));setStatus("Production list • Unpacked orders","ok");loadPending();
       }else{
@@ -523,6 +556,21 @@
     document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
     addEventListener("popstate",()=>{if(!busy && isAllowed())setPage(location.hash.slice(1)||"scan",{push:false});else history.replaceState(null,"","#"+currentPage);});
     function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n;}
+    async function loadEmployeePending(){
+      if(!isEmployee()||busy||currentPage!=="employee-pending")return;
+      setBusy(true);const out=el("employeePendingOutput"), msg=el("employeePendingStatus");out.replaceChildren();
+      msg.className="status";msg.textContent="Checking pending orders…";
+      try{const result=await fetchEmployeeSummary();const rows=result.data?.rows;
+        if(!Array.isArray(rows))throw new Error("Invalid summary response");
+        msg.className="status ok";msg.textContent="Updated just now • Philippine time";
+        renderVisual(out,rows.map(r=>({levels:[r.level],color:r.color,tasselColor:r.tassel,qty:r.qty})),"NO PENDING ORDERS");
+      }catch(e){console.error(e);msg.className="status bad";msg.textContent="Summary unavailable. Refresh to try again or ask the owner. ("+(e.code||e.message)+")";}
+      finally{setBusy(false);}
+    }
+    el("employeePendingBtn").addEventListener("click",()=>setPage("employee-pending"));
+    el("employeeBack").addEventListener("click",()=>setPage("scan"));
+    el("employeeRefresh").addEventListener("click",loadEmployeePending);
+    el("employeeScanHero").addEventListener("click",()=>btnScan.click());
     function renderPending(){
       const output=el("pendingOutput");output.replaceChildren();if(!pendingLoaded)return;
       const today=dateKeyPH(new Date()),filter=el("pendingFilter").value;
@@ -539,9 +587,7 @@
       }output.append(metrics);
       if(!rows.length){output.append(node("div","NO PENDING ORDERS","status ok"));return;}
       output.append(node("h3","Production totals — by size, cap & tassel color"));
-      const wrap=node("div",undefined,"tableWrap"),table=node("table"),head=node("thead"),tr=node("tr");
-      for(const label of ["Size / Level","Cap color","Tassel color","Pcs"])tr.append(node("th",label));head.append(tr);table.append(head);
-      const tbody=node("tbody");for(const g of [...groups.values()].sort((a,b)=>a.level.localeCompare(b.level)||a.color.localeCompare(b.color)||a.tassel.localeCompare(b.tassel))){const row=node("tr");for(const value of [g.level,g.color,g.tassel,String(g.qty)])row.append(node("td",value));tbody.append(row);}table.append(tbody);wrap.append(table);output.append(wrap);
+      const visual=node("div");output.append(visual);renderVisual(visual,rows.flatMap(r=>r.orders),"NO PENDING ORDERS");
       output.append(node("h3","Pending AWB list"));
       for(const r of rows){const box=node("div",undefined,"pendingRecord");box.append(node("b",r.awb),node("div",r.day===today?"Today · "+r.day:r.day||"Date unavailable","hint"),node("p",summarizeOrders(r.orders)));const b=node("button","Open AWB","smallBtn");b.addEventListener("click",()=>{if(busy)return;setPage("scan");awbInput.value=r.awb;findOrCreateFlow(r.awb);});box.append(b);output.append(box);}
     }
@@ -595,6 +641,22 @@
       "White","Sky Blue","Fuchsia Pink","Royal Blue","Black","Yellow Gold","Emerald Green","Red","Maroon","Apple Green","Navy blue","Violet","Brown"
     ];
 
+    const SWATCHES={"White":"#ffffff","Sky Blue":"#87ceeb","Fuchsia Pink":"#f500a1","Royal Blue":"#2453d4","Black":"#111111","Yellow Gold":"#f4c430","Emerald Green":"#008c52","Red":"#d71920","Maroon":"#800020","Apple Green":"#8db600","Navy blue":"#142653","Violet":"#753bbd","Brown":"#795139"};
+    function inkFor(hex){const c=hex.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return (.2126*c[0]+.7152*c[1]+.0722*c[2])>.179?"#111111":"#ffffff";}
+    function visualRows(orders){
+      const groups=new Map();for(const o of orders||[]){const level=o.levels?.[0],color=o.color,tassel=o.tasselColor||color,qty=Number(o.qty);if(!LEVELS.includes(level)||!Number.isFinite(qty)||qty<=0)continue;const key=JSON.stringify([level,color,tassel]);const row=groups.get(key)||{level,color,tassel,qty:0};row.qty+=qty;groups.set(key,row);}
+      const rank=c=>COLORS.includes(c)?COLORS.indexOf(c):COLORS.length;
+      return [...groups.values()].sort((a,b)=>LEVELS.indexOf(a.level)-LEVELS.indexOf(b.level)||rank(a.color)-rank(b.color)||String(a.color).localeCompare(String(b.color))||Number(a.tassel!==a.color)-Number(b.tassel!==b.color)||rank(a.tassel)-rank(b.tassel)||String(a.tassel).localeCompare(String(b.tassel)));
+    }
+    function dot(color){const n=node("span",undefined,"visualDot");n.style.background=SWATCHES[color]||"#777";n.setAttribute("aria-hidden","true");return n;}
+    function renderVisual(target,orders,empty="NO SAVED RECORDS"){
+      target.replaceChildren();const rows=visualRows(orders);if(!rows.length){target.append(node("div",empty,"status ok"));return;}
+      const panel=node("div",undefined,"orderVisual");let total=0;
+      for(const level of LEVELS){const group=rows.filter(r=>r.level===level);if(!group.length)continue;const count=group.reduce((n,r)=>n+r.qty,0);total+=count;
+        const h=node("div",undefined,"visualGroup");h.append(node("b",level==="Elem"?"ELEMENTARY":"KINDER"),node("b",count+" pcs"));panel.append(h);
+        for(const r of group){const line=node("div",undefined,"visualRow"),body=node("div");body.append(node("div",`${r.level} ${r.color}`,"visualLabel"));if(r.tassel!==r.color){const sub=node("div",undefined,"visualSub");sub.append(dot(r.tassel),node("span",r.tassel+" Tassel"));body.append(sub);}line.append(node("div",String(r.qty),"visualQty"),dot(r.color),body);panel.append(line);}
+      }const t=node("div",undefined,"visualTotal");t.append(node("span","TOTAL QUANTITY"),node("span",total+" pcs"));panel.append(t);target.append(panel);
+    }
     function pillGroup(options, {multiple=false, name="group"}){
       const wrap = document.createElement("div");
       wrap.className = "pillRow";
@@ -602,6 +664,7 @@
       options.forEach((opt) => {
         const label = document.createElement("label");
         label.className = "pill";
+        if(SWATCHES[opt]){label.classList.add("colorPill");label.style.background=SWATCHES[opt];label.style.color=inkFor(SWATCHES[opt]);}
         const input = document.createElement("input");
         input.type = multiple ? "checkbox" : "radio";
         input.name = name;
@@ -613,9 +676,10 @@
         label.addEventListener("click", (e) => {
           e.preventDefault(); // stop double-toggle
           if (!multiple){
+            const deselect=name.startsWith("tassel_")&&input.checked;
             wrap.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
-            label.classList.add("active");
-            input.checked = true;
+            label.classList.toggle("active",!deselect);
+            input.checked = !deselect;
           }else{
             input.checked = !input.checked;
             label.classList.toggle("active", input.checked);
@@ -770,7 +834,9 @@
       if(!isAllowed()) { hide(el("mainNav")); hide(el("awbSection")); hide(createSection); hide(viewSection); hide(el("pendingSection")); hide(el("dailySection")); el("roleLabel").textContent=""; setStatus("Access denied. Contact owner.", "bad"); setBusy(false); return; }
       setStatus(`✅ ${isOwner()?"OWNER":"EMPLOYEE"} • ${user.email}`, "ok");
       el("roleLabel").textContent=(isOwner()?"OWNER":"EMPLOYEE")+" • "+(user.email||"");
-      show(el("mainNav"));
+      (isOwner()?show:hide)(el("mainNav"));
+      (isOwner()?show:hide)(el("btnScan"));
+      (isOwner()?show:hide)(el("awbTitle"));
       for(const id of ["navEntry","navPending","navDaily","ownerMessage","btnNewEntry","btnDeleteOrder"]) (isOwner()?show:hide)(el(id));
       setBusy(false);setPage(location.hash.slice(1)||"scan",{push:false});
     });
@@ -930,8 +996,7 @@
 🕒 Record saved: ${nowText}`;
       messageBox.value = msg;
 
-      const heading=document.createElement("span");heading.className="hdr";heading.textContent="ORDERS:";
-      ordersPreview.replaceChildren(heading,document.createTextNode(ordersText||"—"));
+      renderVisual(ordersPreview,rec?.orders||[]);
     }
 
     btnCopyMsg.addEventListener("click", async () => {
